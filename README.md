@@ -4,6 +4,11 @@ Command, Logic & Automated Response Agent
 
 Script runs at login, and openWakeWord opens handy whenever the wake word is triggered and stops after 4 seconds of inactivity.
 
+## Requirements
+
+[Handy](https://handy.computer/) installed
+Python 3.13+
+
 ## Run (macOS)
 
 ```sh
