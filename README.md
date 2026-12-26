@@ -14,4 +14,4 @@ source .venv/bin/activate
 .venv/bin/python script.py
 ```
 
-First run downloads the base openWakeWord models. Put `clara.onnx` next to the script to switch wake word. Needs mic permission for the terminal and Handy installed in `/Applications`.
+It downloads the base openWakeWord models. Put `clara.onnx` next to the script to switch wake word. Needs mic permission for the terminal and Handy installed in `/Applications`.
