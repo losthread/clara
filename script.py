@@ -1,39 +1,35 @@
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
-import numpy as np
+import urllib.request
+import zipfile
+
 import pyaudio
-import openwakeword
-import openwakeword.utils
-from openwakeword.model import Model
+from vosk import KaldiRecognizer, Model, SetLogLevel
 
 # Locate Handy binary
 HANDY_BIN = shutil.which("handy") or "/Applications/Handy.app/Contents/MacOS/Handy"
 if not os.path.exists(HANDY_BIN):
     sys.exit("Handy binary not found; install Handy.app or put `handy` on PATH.")
 
-# Use custom clara.onnx if present, otherwise fall back to built-in hey_jarvis
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CLARA_MODEL = os.path.join(BASE_DIR, "clara.onnx")
+# Default local Vosk model, restricted to the wake word "clara"
+MODEL_DIR = os.path.expanduser("~/.cache/clara/vosk-model-small-en-us-0.15")
+if not os.path.isdir(MODEL_DIR):
+    os.makedirs(os.path.dirname(MODEL_DIR), exist_ok=True)
+    print("Downloading local wake-word model (~40 MB)...", flush=True)
+    zip_path = MODEL_DIR + ".zip"
+    urllib.request.urlretrieve(
+        "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip", zip_path
+    )
+    zipfile.ZipFile(zip_path).extractall(os.path.dirname(MODEL_DIR))
+    os.remove(zip_path)
 
-# First run: fetch base feature models (and hey_jarvis) into the package
-MODELS_DIR = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
-if not os.path.exists(os.path.join(MODELS_DIR, "melspectrogram.onnx")):
-    openwakeword.utils.download_models(["hey_jarvis_v0.1"])
-
-if os.path.exists(CLARA_MODEL):
-    wakeword_models = [CLARA_MODEL]
-    label = "Clara"
-else:
-    wakeword_models = ["hey_jarvis"]
-    label = "Hey Jarvis (drop clara.onnx here to switch to Clara)"
-
-THRESHOLD = 0.5
-COOLDOWN_SEC = 2.0
-
-model = Model(wakeword_models=wakeword_models, inference_framework="onnx")
+SetLogLevel(-1)
+rec = KaldiRecognizer(Model(MODEL_DIR), 16000, json.dumps(["clara", "[unk]"]))
 
 audio = pyaudio.PyAudio()
 stream = audio.open(
@@ -44,22 +40,25 @@ stream = audio.open(
     frames_per_buffer=1280,
 )
 
-print(f"Listening for: {label}")
-print(f"Handy binary:  {HANDY_BIN}")
+TRIGGER = re.compile(r"\bclara\b")
+COOLDOWN_SEC = 2.0
+print(f"Listening for: Clara (model: {MODEL_DIR})", flush=True)
+print(f"Handy binary:  {HANDY_BIN}", flush=True)
 last_trigger = 0.0
 
 try:
     while True:
-        data = np.frombuffer(
-            stream.read(1280, exception_on_overflow=False), dtype=np.int16
-        )
-        prediction = model.predict(data)
+        chunk = stream.read(1280, exception_on_overflow=False)
 
-        for name, score in prediction.items():
-            if score > THRESHOLD and (time.time() - last_trigger) > COOLDOWN_SEC:
-                print(f"[{time.strftime('%H:%M:%S')}] Detected '{name}' ({score:.2f}) -> toggling Handy")
-                subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
-                last_trigger = time.time()
+        if not rec.AcceptWaveform(chunk):
+            continue
+        text = json.loads(rec.Result()).get("text", "")
+
+        if TRIGGER.search(text) and (time.time() - last_trigger) > COOLDOWN_SEC:
+            print(f"[{time.strftime('%H:%M:%S')}] Detected 'clara' -> toggling Handy", flush=True)
+            subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
+            last_trigger = time.time()
+            rec.Reset()
 except KeyboardInterrupt:
     print("\nStopped.")
 finally:
