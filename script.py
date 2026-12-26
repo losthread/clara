@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import shutil
@@ -7,6 +8,7 @@ import sys
 import time
 import urllib.request
 import zipfile
+from array import array
 
 import pyaudio
 from vosk import KaldiRecognizer, Model, SetLogLevel
@@ -16,7 +18,7 @@ HANDY_BIN = shutil.which("handy") or "/Applications/Handy.app/Contents/MacOS/Han
 if not os.path.exists(HANDY_BIN):
     sys.exit("Handy binary not found; install Handy.app or put `handy` on PATH.")
 
-# Default local Vosk model, restricted to the wake word "clara"
+# Default local Vosk model, grammar-restricted to the wake word "clara"
 MODEL_DIR = os.path.expanduser("~/.cache/clara/vosk-model-small-en-us-0.15")
 if not os.path.isdir(MODEL_DIR):
     os.makedirs(os.path.dirname(MODEL_DIR), exist_ok=True)
@@ -42,22 +44,58 @@ stream = audio.open(
 
 TRIGGER = re.compile(r"\bclara\b")
 COOLDOWN_SEC = 2.0
+SILENCE_SEC = 1.5   # stop recording this long after speech ends
+NO_SPEECH_SEC = 6.0  # abort if nothing was said after wake word
+MAX_REC_SEC = 60.0
+
 print(f"Listening for: Clara (model: {MODEL_DIR})", flush=True)
 print(f"Handy binary:  {HANDY_BIN}", flush=True)
-last_trigger = 0.0
+
+recording = False
+speech_seen = False
+rec_start = last_voice = last_trigger = 0.0
+noise_floor = 150.0
+
+
+def rms(chunk):
+    a = array("h")
+    a.frombytes(chunk)
+    return math.sqrt(sum(v * v for v in a) / len(a))
+
 
 try:
     while True:
         chunk = stream.read(1280, exception_on_overflow=False)
+        level = rms(chunk)
+        now = time.time()
 
-        if not rec.AcceptWaveform(chunk):
+        if not recording:
+            noise_floor = 0.95 * noise_floor + 0.05 * level
+            if not rec.AcceptWaveform(chunk):
+                continue
+            text = json.loads(rec.Result()).get("text", "")
+            if TRIGGER.search(text) and (now - last_trigger) > COOLDOWN_SEC:
+                print(f"[{time.strftime('%H:%M:%S')}] Detected 'clara' -> start recording", flush=True)
+                subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
+                last_trigger = now
+                recording, speech_seen = True, False
+                rec_start = now
+                rec.Reset()
             continue
-        text = json.loads(rec.Result()).get("text", "")
 
-        if TRIGGER.search(text) and (time.time() - last_trigger) > COOLDOWN_SEC:
-            print(f"[{time.strftime('%H:%M:%S')}] Detected 'clara' -> toggling Handy", flush=True)
+        # recording: wait for speech, then stop Handy after SILENCE_SEC of quiet
+        if level > max(300.0, noise_floor * 3.0):
+            speech_seen = True
+            last_voice = now
+        stop = (
+            (speech_seen and now - last_voice >= SILENCE_SEC)
+            or (not speech_seen and now - rec_start >= NO_SPEECH_SEC)
+            or now - rec_start >= MAX_REC_SEC
+        )
+        if stop:
+            print(f"[{time.strftime('%H:%M:%S')}] Silence -> stop recording", flush=True)
             subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
-            last_trigger = time.time()
+            recording, last_trigger = False, now
             rec.Reset()
 except KeyboardInterrupt:
     print("\nStopped.")
