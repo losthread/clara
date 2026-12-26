@@ -2,15 +2,13 @@
 
 Command, Logic & Automated Response Agent
 
-Script runs at login, and openWakeWord opens handy whenever the wake word is triggered.
+Script runs at login, and openWakeWord opens handy whenever the wake word is triggered and stops after 4 seconds of inactivity.
 
-## Run (MacOS)
+## Run (macOS)
 
 ```sh
-git clone https://github.com/losthread/clara
-cd clara
-python3 -m venv .venv
-source .venv/bin/activate
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python script.py
 ```
 
