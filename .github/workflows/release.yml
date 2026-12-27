@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            arch: arm64
+            runner: macos-15
+          - os: macos
+            arch: x86_64
+            runner: macos-15-intel
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - os: linux
+            arch: x86_64
+            runner: ubuntu-24.04
+          - os: windows
+            arch: arm64
+            runner: windows-11-arm
+          - os: windows
+            arch: x86_64
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux audio headers
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Test Clara
+        run: cargo test --release
+      - name: Build Clara
+        run: cargo build --release
+      - name: Fetch transcribe.cpp
+        run: |
+          mkdir -p build-src
+          git clone --filter=blob:none --no-checkout https://github.com/handy-computer/transcribe.cpp build-src/transcribe.cpp
+          git -C build-src/transcribe.cpp checkout fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+      - name: Build transcribe-cli
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            if [ "${{ matrix.arch }}" = "arm64" ]; then
+              PLATFORM="ARM64"
+            else
+              PLATFORM="x64"
+            fi
+            cmake -S build-src/transcribe.cpp -B build-src/b -DCMAKE_BUILD_TYPE=Release -A "$PLATFORM"
+          else
+            cmake -S build-src/transcribe.cpp -B build-src/b -DCMAKE_BUILD_TYPE=Release
+          fi
+          cmake --build build-src/b --target transcribe-cli --config Release -j
+      - name: Package
+        shell: bash
+        run: |
+          ENGINE=$(find build-src/b/bin -type f \( -name transcribe-cli -o -name 'transcribe-cli.exe' \) | head -n 1)
+          if [ -z "$ENGINE" ]; then
+            echo "transcribe-cli not found"
+            exit 1
+          fi
+          BIN="clara"
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            BIN="clara.exe"
+          fi
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            codesign --force --sign - "target/release/$BIN"
+            codesign --force --sign - "$ENGINE"
+          fi
+          DIST="dist/clara"
+          mkdir -p "$DIST/bin"
+          cp "target/release/$BIN" "$DIST/"
+          cp "$ENGINE" "$DIST/bin/"
+          cp -R sounds "$DIST/"
+          cp README.md LICENSE "$DIST/"
+          ARCHIVE="clara-${GITHUB_REF_NAME}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+          tar -C dist -czf "$ARCHIVE" clara
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clara-${{ matrix.os }}-${{ matrix.arch }}
+          path: clara-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz --title "${GITHUB_REF_NAME}" --generate-notes

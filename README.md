@@ -6,23 +6,24 @@ Clara starts at login. Say "clara" to start recording. Say nothing for a bit to 
 
 ## Requirements
 
-- macOS
-- Python 3.13+
-- [Handy](https://handy.computer/) installed with the Parakeet English 0.6B model
-- Hermes running in Terminal.app
+- macOS, Linux, or Windows
+- Rust
+- Parakeet English 0.6B model
+- `transcribe-cli` built from transcribe.cpp, bundled in releases
+- [Hermes](https://hermes-agent.nousresearch.com/docs/getting-started/installation) running in a terminal
 
 ## Run
 
 ```sh
-uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python script.py
+cargo build --release
+./target/release/clara
 ```
 
 ## Setup
 
 - Allow microphone access.
-- Allow the terminal or python to control Terminal and System Events so Clara can paste.
-- Handy's fn+F5 hotkey still works in other apps.
+- macOS: allow Clara to control Terminal and System Events.
+- Linux: install `wl-clipboard` or `xclip`, plus `wtype` or `xdotool` for pasting.
+- Windows: no extra setup.
 
-Clara uses Handy only to transcribe. It does not need Handy's paste settings or an external script.
+The wake-word model and Parakeet model download automatically if missing.
