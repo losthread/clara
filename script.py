@@ -45,10 +45,12 @@ stream = audio.open(
 STAMP = os.path.expanduser("~/.cache/clara/last_wake")
 
 
-def toggle_handy():
-    """Touch the wake stamp (handy-to-hermes.sh routes to Hermes only while it is fresh)."""
-    os.makedirs(os.path.dirname(STAMP), exist_ok=True)
-    open(STAMP, "w").close()
+def toggle_handy(touch=False):
+    """Toggle Handy; touch the stamp only on STOP, right before the transcript is pasted,
+    so handy-to-hermes.sh sees a fresh stamp only for Clara-triggered output."""
+    if touch:
+        os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+        open(STAMP, "w").close()
     subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
 
 
@@ -104,7 +106,7 @@ try:
         )
         if stop:
             print(f"[{time.strftime('%H:%M:%S')}] Silence -> stop recording", flush=True)
-            toggle_handy()
+            toggle_handy(touch=True)
             recording, last_trigger = False, now
             rec.Reset()
 except KeyboardInterrupt:

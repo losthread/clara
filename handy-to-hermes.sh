@@ -9,7 +9,7 @@ text="${1:-}"
 [[ -n "$text" ]] || exit 0
 
 STAMP="$HOME/.cache/clara/last_wake"
-WAKE_WINDOW=120
+WAKE_WINDOW=15
 wake=0
 [[ -f "$STAMP" ]] && wake=$(stat -f %m "$STAMP")
 to_hermes=$(( $(date +%s) - wake <= WAKE_WINDOW ))
