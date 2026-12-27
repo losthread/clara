@@ -7,6 +7,7 @@ Script runs at login, and openWakeWord opens handy whenever the wake word is tri
 ## Requirements
 
 [Handy](https://handy.computer/) installed
+Hermes installed
 Python 3.13+
 
 ## Run (macOS)
