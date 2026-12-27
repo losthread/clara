@@ -5,18 +5,22 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
+import wave
 import zipfile
 from array import array
 
 import pyaudio
 from vosk import KaldiRecognizer, Model, SetLogLevel
 
-# Locate Handy binary
+# Locate Handy binary (used headlessly for STT)
 HANDY_BIN = shutil.which("handy") or "/Applications/Handy.app/Contents/MacOS/Handy"
 if not os.path.exists(HANDY_BIN):
     sys.exit("Handy binary not found; install Handy.app or put `handy` on PATH.")
+
+HANDY_SOUNDS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(HANDY_BIN))), "Resources", "resources")
 
 # Default local Vosk model, grammar-restricted to the wake word "clara"
 MODEL_DIR = os.path.expanduser("~/.cache/clara/vosk-model-small-en-us-0.15")
@@ -42,16 +46,91 @@ stream = audio.open(
     frames_per_buffer=1280,
 )
 
-STAMP = os.path.expanduser("~/.cache/clara/last_wake")
+PASTE_SCRIPT = """
+on run argv
+  set targetTTY to item 1 of argv
+  tell application "Terminal"
+    activate
+    repeat with w in windows
+      if (tty of selected tab of w) is targetTTY then
+        set frontmost of w to true
+        exit repeat
+      end if
+    end repeat
+  end tell
+  delay 0.15
+  tell application "System Events"
+    keystroke "v" using command down
+    delay 0.1
+    key code 36
+  end tell
+end run
+"""
 
 
-def toggle_handy(touch=False):
-    """Toggle Handy; touch the stamp only on STOP, right before the transcript is pasted,
-    so handy-to-hermes.sh sees a fresh stamp only for Clara-triggered output."""
-    if touch:
-        os.makedirs(os.path.dirname(STAMP), exist_ok=True)
-        open(STAMP, "w").close()
-    subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
+def play_sound(name):
+    path = os.path.join(HANDY_SOUNDS, name)
+    if os.path.exists(path):
+        subprocess.Popen(["afplay", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def transcribe(wav_bytes):
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        wav_path = f.name
+    try:
+        with wave.open(wav_path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(wav_bytes)
+        proc = subprocess.run(
+            [HANDY_BIN, "--transcribe-file", wav_path, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if proc.returncode != 0:
+            print(f"Transcription failed: {proc.stderr.strip()}", flush=True)
+            return ""
+        return json.loads(proc.stdout).get("text", "").strip()
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as e:
+        print(f"Transcription failed: {e}", flush=True)
+        return ""
+    finally:
+        os.unlink(wav_path)
+
+
+def paste_into_hermes(text):
+    prev_clip = subprocess.run(["pbpaste"], capture_output=True).stdout  # ponytail: text clipboard only
+    prev_app = subprocess.run(
+        ["osascript", "-e", 'tell application "System Events" to get name of first process whose frontmost is true'],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    subprocess.run(["pbcopy"], input=text.encode(), check=True)
+    activated = False
+    try:
+        pid = subprocess.run(["pgrep", "-nf", "bin/hermes"], capture_output=True, text=True).stdout.strip()
+        if not pid:
+            subprocess.run(
+                ["osascript", "-e", 'display notification "Hermes not running" with title "Clara"'],
+                capture_output=True,
+            )
+            return
+        tty = subprocess.run(["ps", "-o", "tty=", "-p", pid], capture_output=True, text=True).stdout.strip()
+        if not tty:
+            print("Hermes process has no TTY", flush=True)
+            return
+        activated = True
+        subprocess.run(["osascript", "-", "/dev/" + tty], input=PASTE_SCRIPT, text=True, check=True)
+        time.sleep(0.4)
+    finally:
+        subprocess.run(["pbcopy"], input=prev_clip)
+        if activated and prev_app:
+            subprocess.run(
+                ["osascript", "-e", f'tell application "{prev_app}" to activate'],
+                capture_output=True,
+            )
 
 
 TRIGGER = re.compile(r"\bclara\b")
@@ -67,6 +146,7 @@ recording = False
 speech_seen = False
 rec_start = last_voice = last_trigger = 0.0
 noise_floor = 150.0
+chunks = []
 
 
 def rms(chunk):
@@ -88,14 +168,16 @@ try:
             text = json.loads(rec.Result()).get("text", "")
             if TRIGGER.search(text) and (now - last_trigger) > COOLDOWN_SEC:
                 print(f"[{time.strftime('%H:%M:%S')}] Detected 'clara' -> start recording", flush=True)
-                toggle_handy()
+                play_sound("marimba_start.wav")
                 last_trigger = now
                 recording, speech_seen = True, False
                 rec_start = now
+                chunks = []
                 rec.Reset()
             continue
 
-        # recording: wait for speech, then stop Handy after SILENCE_SEC of quiet
+        # recording: wait for speech, then stop after SILENCE_SEC of quiet
+        chunks.append(chunk)
         if level > max(300.0, noise_floor * 3.0):
             speech_seen = True
             last_voice = now
@@ -105,10 +187,16 @@ try:
             or now - rec_start >= MAX_REC_SEC
         )
         if stop:
-            print(f"[{time.strftime('%H:%M:%S')}] Silence -> stop recording", flush=True)
-            toggle_handy(touch=True)
+            print(f"[{time.strftime('%H:%M:%S')}] Silence -> transcribe", flush=True)
+            play_sound("marimba_stop.wav")
             recording, last_trigger = False, now
             rec.Reset()
+            if speech_seen:
+                text = transcribe(b"".join(chunks))
+                if text:
+                    print(f"Transcript: {text}", flush=True)
+                    paste_into_hermes(text)
+            chunks = []
 except KeyboardInterrupt:
     print("\nStopped.")
 finally:
