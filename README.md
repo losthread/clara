@@ -4,6 +4,8 @@ Command, Logic & Automated Response Agent
 
 Clara starts at login. Say "clara" to start recording. Say nothing for a bit to stop. Clara transcribes what you said and pastes it into Hermes.
 
+Clara uses Parakeet English 0.6B for much faster and more accurate transcription than the Hermes default transcription model.
+
 ## Requirements
 
 - macOS, Linux, or Windows
