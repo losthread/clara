@@ -44,11 +44,13 @@ jobs:
       - name: Build Clara
         run: cargo build --release
       - name: Fetch transcribe.cpp
+        if: ${{ !(matrix.os == 'macos' && matrix.arch == 'arm64') }}
         run: |
           mkdir -p build-src
           git clone --filter=blob:none --no-checkout https://github.com/handy-computer/transcribe.cpp build-src/transcribe.cpp
           git -C build-src/transcribe.cpp checkout fcdf11ce393741db1bf7a84c9d3b6d74c6684866
       - name: Build transcribe-cli
+        if: ${{ !(matrix.os == 'macos' && matrix.arch == 'arm64') }}
         shell: bash
         run: |
           if [ "${{ matrix.os }}" = "windows" ]; then
@@ -65,7 +67,11 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          ENGINE=$(find build-src/b/bin -type f \( -name transcribe-cli -o -name 'transcribe-cli.exe' \) | head -n 1)
+          if [ "${{ matrix.os }}" = "macos" ] && [ "${{ matrix.arch }}" = "arm64" ]; then
+            ENGINE="bin/transcribe-cli"
+          else
+            ENGINE=$(find build-src/b/bin -type f \( -name transcribe-cli -o -name 'transcribe-cli.exe' \) | head -n 1)
+          fi
           if [ -z "$ENGINE" ]; then
             echo "transcribe-cli not found"
             exit 1
