@@ -32,4 +32,4 @@ Setup:
 2. Set the script path to this repo's `handy-to-hermes.sh` (Handy stores it in `~/Library/Application Support/com.pais.handy/settings_store.json` as `external_script_path`). Quit Handy before editing that file, then relaunch.
 3. Allow Handy to control Terminal when macOS asks.
 
-How it works: Clara touches `~/.cache/clara/last_wake` when it stops recording. `handy-to-hermes.sh` checks that stamp — if it is under 15s old, it brings the Hermes Terminal window forward, pastes the transcript, and hits Return; otherwise it pastes into the focused app like Handy normally does. So the Handy hotkey (fn+F5) still types into whatever has focus.
+How it works: Clara touches `~/.cache/clara/last_wake` when it stops recording. `handy-to-hermes.sh` checks that stamp - if it is under 15s old, it brings the Hermes Terminal window forward, pastes the transcript, and hits Return; otherwise it pastes into the focused app like Handy normally does. So the Handy hotkey (fn+F5) still types into whatever has focus.
