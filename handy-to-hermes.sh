@@ -1,20 +1,32 @@
 #!/bin/bash
-# Handy paste target: types the transcript into the Hermes CLI session in Terminal.app.
-# Handy runs this with the transcript as $1 (Settings -> Paste Method = External Script).
+# Handy paste target (Settings -> Paste Method = External Script).
+# Handy runs this with the transcript as $1.
+# Triggered by Clara (stamp fresh) -> paste into the Hermes session in Terminal.app.
+# Otherwise -> paste into the focused app, like Handy normally would.
 set -euo pipefail
 
 text="${1:-}"
 [[ -n "$text" ]] || exit 0
 
-pid=$(pgrep -nf 'bin/hermes' || true)
-[[ -n "$pid" ]] || { osascript -e 'display notification "Hermes not running" with title "Handy"'; exit 1; }
-tty="/dev/$(ps -o tty= -p "$pid" | tr -d ' ')"
+STAMP="$HOME/.cache/clara/last_wake"
+WAKE_WINDOW=120
+wake=0
+[[ -f "$STAMP" ]] && wake=$(stat -f %m "$STAMP")
+to_hermes=$(( $(date +%s) - wake <= WAKE_WINDOW ))
 
-prev_app=$(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true')
+prev_app=""
+if (( to_hermes )); then
+  prev_app=$(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true')
+fi
 prev_clip=$(pbpaste)   # ponytail: text clipboard only; image/file clipboards are not preserved
 
 printf '%s' "$text" | pbcopy
-osascript - "$tty" <<'APPLESCRIPT'
+
+if (( to_hermes )); then
+  pid=$(pgrep -nf 'bin/hermes' || true)
+  [[ -n "$pid" ]] || { osascript -e 'display notification "Hermes not running" with title "Handy"'; printf '%s' "$prev_clip" | pbcopy; exit 1; }
+  tty="/dev/$(ps -o tty= -p "$pid" | tr -d ' ')"
+  osascript - "$tty" <<'APPLESCRIPT'
 on run argv
   set targetTTY to item 1 of argv
   tell application "Terminal"
@@ -34,6 +46,10 @@ on run argv
   end tell
 end run
 APPLESCRIPT
-printf '%s' "$prev_clip" | pbcopy
+else
+  osascript -e 'tell application "System Events" to keystroke "v" using command down'
+fi
 
-osascript -e "tell application \"$prev_app\" to activate" >/dev/null 2>&1 || true
+sleep 0.4
+printf '%s' "$prev_clip" | pbcopy
+[[ -n "$prev_app" ]] && osascript -e "tell application \"$prev_app\" to activate" >/dev/null 2>&1 || true

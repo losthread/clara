@@ -42,6 +42,16 @@ stream = audio.open(
     frames_per_buffer=1280,
 )
 
+STAMP = os.path.expanduser("~/.cache/clara/last_wake")
+
+
+def toggle_handy():
+    """Touch the wake stamp (handy-to-hermes.sh routes to Hermes only while it is fresh)."""
+    os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+    open(STAMP, "w").close()
+    subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
+
+
 TRIGGER = re.compile(r"\bclara\b")
 COOLDOWN_SEC = 2.0
 SILENCE_SEC = 1.5   # stop recording this long after speech ends
@@ -76,7 +86,7 @@ try:
             text = json.loads(rec.Result()).get("text", "")
             if TRIGGER.search(text) and (now - last_trigger) > COOLDOWN_SEC:
                 print(f"[{time.strftime('%H:%M:%S')}] Detected 'clara' -> start recording", flush=True)
-                subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
+                toggle_handy()
                 last_trigger = now
                 recording, speech_seen = True, False
                 rec_start = now
@@ -94,7 +104,7 @@ try:
         )
         if stop:
             print(f"[{time.strftime('%H:%M:%S')}] Silence -> stop recording", flush=True)
-            subprocess.Popen([HANDY_BIN, "--toggle-transcription"])
+            toggle_handy()
             recording, last_trigger = False, now
             rec.Reset()
 except KeyboardInterrupt:
