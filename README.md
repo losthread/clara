@@ -6,6 +6,17 @@ Clara starts at login. Say "clara" to start recording. Say nothing for a bit to 
 
 Clara uses Parakeet English 0.6B for much faster and more accurate transcription than the Hermes default transcription model.
 
+## Transcription
+
+Clara uses [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with the Parakeet English 0.6B model.
+
+Compared with the Hermes default local Whisper model:
+
+- Uses Metal GPU acceleration on Apple Silicon
+- Warm transcription is roughly 0.18 seconds
+- Higher accuracy for English speech
+- Does not need Python or Whisper dependencies
+
 ## Requirements
 
 - macOS, Linux, or Windows
