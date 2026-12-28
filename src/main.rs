@@ -550,6 +550,24 @@ fn set_clipboard(bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn find_hermes_tty() -> Result<Option<String>> {
+    let out = Command::new("ps")
+        .args(["-axo", "tty=,command="])
+        .output()
+        .context("failed to run ps")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(tty) = fields.next() else { continue };
+        if tty.starts_with('?') || !line.contains("hermes_cli.main") {
+            continue;
+        }
+        return Ok(Some(tty.to_string()));
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "macos")]
 fn paste_into_hermes(text: &str) -> Result<()> {
     let prev_clip = get_clipboard();
     let prev_app = Command::new("osascript")
@@ -565,12 +583,7 @@ fn paste_into_hermes(text: &str) -> Result<()> {
     let mut activated = false;
 
     let result = (|| -> Result<()> {
-        let pid_out = Command::new("pgrep")
-            .args(["-nf", "bin/hermes"])
-            .output()
-            .context("failed to run pgrep")?;
-        let pid = String::from_utf8_lossy(&pid_out.stdout).trim().to_string();
-        if pid.is_empty() {
+        let Some(tty) = find_hermes_tty()? else {
             let _ = Command::new("osascript")
                 .args([
                     "-e",
@@ -578,16 +591,7 @@ fn paste_into_hermes(text: &str) -> Result<()> {
                 ])
                 .status();
             return Ok(());
-        }
-
-        let tty_out = Command::new("ps")
-            .args(["-o", "tty=", "-p", &pid])
-            .output()
-            .context("failed to run ps")?;
-        let tty = String::from_utf8_lossy(&tty_out.stdout).trim().to_string();
-        if tty.is_empty() {
-            bail!("Hermes process has no TTY");
-        }
+        };
 
         activated = true;
         let mut child = Command::new("osascript")
