@@ -21,20 +21,19 @@ const MODEL_URL: &str = "https://huggingface.co/handy-computer/parakeet-unified-
 const PASTE_SCRIPT: &str = r#"
 on run argv
   set targetTTY to item 1 of argv
+  set msg to item 2 of argv
   tell application "Terminal"
     activate
     repeat with w in windows
-      if (tty of selected tab of w) is targetTTY then
-        set frontmost of w to true
-        exit repeat
-      end if
+      repeat with t in tabs of w
+        if (tty of t) is targetTTY then
+          set selected tab of w to t
+          set frontmost of w to true
+          do script msg in t
+          return
+        end if
+      end repeat
     end repeat
-  end tell
-  delay 0.15
-  tell application "System Events"
-    keystroke "v" using command down
-    delay 0.1
-    key code 36
   end tell
 end run
 "#;
@@ -86,7 +85,7 @@ fn main() -> Result<()> {
                     let result = rec.result().to_string();
                     let text = json_text(&result);
                     let cooled = last_trigger
-                        .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(2));
+                        .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2));
                     if has_wake_word(&text) && cooled {
                         println!("[{}] Detected 'clara' -> start recording", timestamp());
                         play_sound(&sounds, "marimba_start.wav");
@@ -94,7 +93,6 @@ fn main() -> Result<()> {
                         recording = true;
                         speech_seen = false;
                         rec_start = now;
-                        chunks.clear();
                         rec.reset();
                     }
                 }
@@ -126,8 +124,8 @@ fn main() -> Result<()> {
                                 eprintln!("Paste failed: {e:#}");
                             }
                         }
-                        Ok(_) => {}
                         Err(e) => eprintln!("Transcription failed: {e:#}"),
+                        _ => {}
                     }
                 }
             }
@@ -219,6 +217,18 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn parent_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|p| p.ancestors().take(5).map(Path::to_path_buf).collect())
+        })
+        .unwrap_or_default();
+    dirs.extend(env::current_dir().ok());
+    dirs
+}
+
 fn find_transcribe_bin(home: &Path) -> Result<PathBuf> {
     if let Some(path) = env::var_os("CLARA_TRANSCRIBE_BIN").map(PathBuf::from) {
         if path.is_file() {
@@ -227,19 +237,9 @@ fn find_transcribe_bin(home: &Path) -> Result<PathBuf> {
     }
     let name = format!("transcribe-cli{}", env::consts::EXE_SUFFIX);
     let rels = [Path::new("bin").join(&name), PathBuf::from(&name)];
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().skip(1).take(5) {
-            for rel in &rels {
-                let path = ancestor.join(rel);
-                if path.is_file() {
-                    return Ok(path);
-                }
-            }
-        }
-    }
-    if let Ok(cwd) = env::current_dir() {
+    for dir in parent_dirs() {
         for rel in &rels {
-            let path = cwd.join(rel);
+            let path = dir.join(rel);
             if path.is_file() {
                 return Ok(path);
             }
@@ -249,8 +249,6 @@ fn find_transcribe_bin(home: &Path) -> Result<PathBuf> {
         return Ok(path);
     }
     let candidates = [
-        home.join("Desktop/bots/transcribe.cpp/build/bin").join(&name),
-        home.join("Desktop/bots/transcribe.cpp/build/bin/Release").join(&name),
         home.join(".local/bin").join(&name),
         PathBuf::from("/opt/homebrew/bin").join(&name),
         PathBuf::from("/usr/local/bin").join(&name),
@@ -267,21 +265,13 @@ fn sounds_dir(home: &Path) -> PathBuf {
     if let Some(dir) = env::var_os("CLARA_SOUNDS_DIR") {
         return PathBuf::from(dir);
     }
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().skip(1).take(5) {
-            let dir = ancestor.join("sounds");
-            if dir.is_dir() {
-                return dir;
-            }
-        }
-    }
-    if let Ok(cwd) = env::current_dir() {
-        let dir = cwd.join("sounds");
+    for dir in parent_dirs() {
+        let dir = dir.join("sounds");
         if dir.is_dir() {
             return dir;
         }
     }
-    home.join("Desktop/bots/clara/sounds")
+    home.join(".local/share/clara/sounds")
 }
 
 fn play_sound(dir: &Path, name: &str) {
@@ -516,12 +506,21 @@ fn transcribe(bin: &Path, model: &Path, samples: &[i16]) -> Result<String> {
         );
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(stdout
+    let text = stdout
         .lines()
         .find_map(|line| line.strip_prefix("text: "))
         .unwrap_or("")
-        .trim()
-        .to_string())
+        .trim();
+    Ok(if text == "(empty)" { String::new() } else { text.to_string() })
+}
+
+fn paste_with_clipboard(text: &str, paste: impl FnOnce() -> Result<()>) -> Result<()> {
+    let prev = get_clipboard();
+    set_clipboard(text.as_bytes())?;
+    let result = paste();
+    thread::sleep(Duration::from_millis(400));
+    let _ = set_clipboard(&prev);
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -569,7 +568,6 @@ fn find_hermes_tty() -> Result<Option<String>> {
 
 #[cfg(target_os = "macos")]
 fn paste_into_hermes(text: &str) -> Result<()> {
-    let prev_clip = get_clipboard();
     let prev_app = Command::new("osascript")
         .args([
             "-e",
@@ -579,43 +577,35 @@ fn paste_into_hermes(text: &str) -> Result<()> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
 
-    set_clipboard(text.as_bytes())?;
-    let mut activated = false;
+    let Some(tty) = find_hermes_tty()? else {
+        let _ = Command::new("osascript")
+            .args([
+                "-e",
+                "display notification \"Hermes not running\" with title \"Clara\"",
+            ])
+            .status();
+        return Ok(());
+    };
 
-    let result = (|| -> Result<()> {
-        let Some(tty) = find_hermes_tty()? else {
-            let _ = Command::new("osascript")
-                .args([
-                    "-e",
-                    "display notification \"Hermes not running\" with title \"Clara\"",
-                ])
-                .status();
-            return Ok(());
-        };
+    let mut child = Command::new("osascript")
+        .arg("-")
+        .arg(format!("/dev/{tty}"))
+        .arg(text)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("failed to run osascript")?;
+    {
+        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("osascript stdin missing"))?;
+        stdin.write_all(PASTE_SCRIPT.as_bytes())?;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("osascript failed with status {status}");
+    }
 
-        activated = true;
-        let mut child = Command::new("osascript")
-            .arg("-")
-            .arg(format!("/dev/{tty}"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .context("failed to run osascript")?;
-        {
-            let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("osascript stdin missing"))?;
-            stdin.write_all(PASTE_SCRIPT.as_bytes())?;
-        }
-        let status = child.wait()?;
-        if !status.success() {
-            bail!("osascript failed with status {status}");
-        }
-        thread::sleep(Duration::from_millis(400));
-        Ok(())
-    })();
-
-    let _ = set_clipboard(&prev_clip);
-    if activated && !prev_app.is_empty() {
+    if !prev_app.is_empty() {
         let script = format!(
             "tell application \"{}\" to activate",
             prev_app.replace('"', "\\\"")
@@ -626,27 +616,36 @@ fn paste_into_hermes(text: &str) -> Result<()> {
             .stderr(Stdio::null())
             .status();
     }
-    result
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+const CLIP_GET: [(&str, &[&str]); 3] = [
+    ("wl-paste", &["--no-newline"]),
+    ("xclip", &["-selection", "clipboard", "-o"]),
+    ("xsel", &["--clipboard", "--output"]),
+];
+
+#[cfg(target_os = "linux")]
+const CLIP_SET: [(&str, &[&str]); 3] = [
+    ("wl-copy", &[]),
+    ("xclip", &["-selection", "clipboard", "-i"]),
+    ("xsel", &["--clipboard", "--input"]),
+];
+
+#[cfg(target_os = "linux")]
+fn clipboard_order(table: [(&'static str, &'static [&'static str]); 3]) -> [(&'static str, &'static [&'static str]); 3] {
+    let mut table = table;
+    if env::var_os("WAYLAND_DISPLAY").is_none() {
+        table.reverse();
+    }
+    table
 }
 
 #[cfg(target_os = "linux")]
 fn get_clipboard() -> Vec<u8> {
-    let wayland = env::var_os("WAYLAND_DISPLAY").is_some();
-    let commands: Vec<(&str, Vec<&str>)> = if wayland {
-        vec![
-            ("wl-paste", vec!["--no-newline"]),
-            ("xclip", vec!["-selection", "clipboard", "-o"]),
-            ("xsel", vec!["--clipboard", "--output"]),
-        ]
-    } else {
-        vec![
-            ("xclip", vec!["-selection", "clipboard", "-o"]),
-            ("xsel", vec!["--clipboard", "--output"]),
-            ("wl-paste", vec!["--no-newline"]),
-        ]
-    };
-    for (program, args) in commands {
-        if let Ok(output) = Command::new(program).args(&args).output() {
+    for (program, args) in clipboard_order(CLIP_GET) {
+        if let Ok(output) = Command::new(program).args(args).output() {
             if output.status.success() {
                 return output.stdout;
             }
@@ -657,23 +656,9 @@ fn get_clipboard() -> Vec<u8> {
 
 #[cfg(target_os = "linux")]
 fn set_clipboard(bytes: &[u8]) -> Result<()> {
-    let wayland = env::var_os("WAYLAND_DISPLAY").is_some();
-    let commands: Vec<(&str, Vec<&str>)> = if wayland {
-        vec![
-            ("wl-copy", vec![]),
-            ("xclip", vec!["-selection", "clipboard", "-i"]),
-            ("xsel", vec!["--clipboard", "--input"]),
-        ]
-    } else {
-        vec![
-            ("xclip", vec!["-selection", "clipboard", "-i"]),
-            ("xsel", vec!["--clipboard", "--input"]),
-            ("wl-copy", vec![]),
-        ]
-    };
-    for (program, args) in commands {
+    for (program, args) in clipboard_order(CLIP_SET) {
         let mut child = match Command::new(program)
-            .args(&args)
+            .args(args)
             .stdin(Stdio::piped())
             .spawn()
         {
@@ -692,9 +677,7 @@ fn set_clipboard(bytes: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn paste_into_hermes(text: &str) -> Result<()> {
-    let prev_clip = get_clipboard();
-    set_clipboard(text.as_bytes())?;
-    let result = (|| -> Result<()> {
+    paste_with_clipboard(text, || {
         let wayland = env::var_os("WAYLAND_DISPLAY").is_some();
         let paste = if wayland {
             Command::new("wtype")
@@ -718,11 +701,8 @@ fn paste_into_hermes(text: &str) -> Result<()> {
         if !enter.success() {
             bail!("Enter key failed with status {enter}");
         }
-        thread::sleep(Duration::from_millis(400));
         Ok(())
-    })();
-    let _ = set_clipboard(&prev_clip);
-    result
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -763,9 +743,7 @@ fn set_clipboard(bytes: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "windows")]
 fn paste_into_hermes(text: &str) -> Result<()> {
-    let prev_clip = get_clipboard();
-    set_clipboard(text.as_bytes())?;
-    let result = (|| -> Result<()> {
+    paste_with_clipboard(text, || {
         let script = r#"$ws = New-Object -ComObject WScript.Shell
 [void]$ws.AppActivate('Hermes')
 Start-Sleep -Milliseconds 150
@@ -779,11 +757,8 @@ $ws.SendKeys('{ENTER}')"#;
         if !status.success() {
             bail!("powershell paste failed with status {status}");
         }
-        thread::sleep(Duration::from_millis(400));
         Ok(())
-    })();
-    let _ = set_clipboard(&prev_clip);
-    result
+    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]

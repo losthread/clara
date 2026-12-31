@@ -55,9 +55,10 @@ The archive contains the Clara binary, `bin/transcribe-cli`, and the sounds.
 Cargo does not create the release archive. `cargo build --release` only builds the Clara binary. GitHub Actions packages the `.tar.gz` archives when a `v*` tag is pushed.
 
 ```sh
-cargo build --release
-./target/release/clara
+./scripts/build-release.sh
 ```
+
+The script signs the binary with the local "Clara Local Signing" identity and restarts the launchd agent. Re-signing with a stable identity keeps macOS permission grants across rebuilds. Without it, each rebuild changes the ad-hoc CDHash and macOS re-prompts for Microphone, Accessibility, and Automation.
 
 The repo includes a macOS arm64 `bin/transcribe-cli`. On other platforms build `transcribe-cli` from [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) or use a release archive.
 
