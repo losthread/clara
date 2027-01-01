@@ -38,7 +38,23 @@ on run argv
 end run
 "#;
 
+fn hermes_running() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(find_hermes_tty(), Ok(Some(_)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 fn main() -> Result<()> {
+    if !hermes_running() {
+        println!("Hermes not running -> exiting");
+        return Ok(());
+    }
+
     let home = home_dir()?;
     let cache = home.join(".cache/clara");
     fs::create_dir_all(&cache)?;
@@ -68,6 +84,8 @@ fn main() -> Result<()> {
     let mut last_voice = Instant::now();
     let mut last_trigger: Option<Instant> = None;
     let mut noise_floor = 150.0f64;
+    let mut hermes_ok = true;
+    let mut next_hermes_check = Instant::now();
 
     loop {
         let mono = rx.recv()?;
@@ -77,6 +95,26 @@ fn main() -> Result<()> {
             let block: Vec<i16> = pcm.drain(..CHUNK).collect();
             let now = Instant::now();
             let level = rms(&block);
+
+            if now >= next_hermes_check {
+                next_hermes_check = now + Duration::from_secs(2);
+                let running = hermes_running();
+                if running != hermes_ok {
+                    hermes_ok = running;
+                    recording = false;
+                    chunks.clear();
+                    rec.reset();
+                    if running {
+                        println!("Hermes detected -> active");
+                    } else {
+                        println!("Hermes closed -> exiting");
+                        std::process::exit(0);
+                    }
+                }
+            }
+            if !hermes_ok {
+                continue;
+            }
 
             if !recording {
                 noise_floor = 0.95 * noise_floor + 0.05 * level;
